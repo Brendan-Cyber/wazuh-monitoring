@@ -1,0 +1,361 @@
+name: wazuh-monitoring
+
+services:
+  mailpit:
+    build:
+      context: ./endpoints/mailpit
+    image: wazuh-monitoring-mailpit:1.34.0
+    restart: unless-stopped
+    environment:
+      MP_SMTP_BIND_ADDR: "0.0.0.0:25"
+      MP_UI_BIND_ADDR: "0.0.0.0:8025"
+    ports:
+      - "127.0.0.1:1025:25"
+      - "127.0.0.1:8025:8025"
+
+  certificates:
+    image: wazuh/wazuh-certs-generator:0.0.2
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        if [ -s /certificates/root-ca.pem ] \
+          && [ -s /certificates/wazuh.indexer.pem ] \
+          && [ -s /certificates/wazuh.manager.pem ] \
+          && [ -s /certificates/wazuh.dashboard.pem ]; then
+          echo "TLS certificates already exist; keeping them."
+        else
+          exec /entrypoint.sh
+        fi
+    volumes:
+      - wazuh_certs:/certificates
+      - ./wazuh/certs.yml:/config/certs.yml:ro
+
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.14.0
+    hostname: wazuh.indexer
+    restart: unless-stopped
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - wazuh_indexer_data:/var/lib/wazuh-indexer
+      - wazuh_certs:/usr/share/wazuh-indexer/config/certs
+      - ./wazuh/indexer/opensearch.yml:/usr/share/wazuh-indexer/config/opensearch.yml
+    configs:
+      - source: indexer_internal_users
+        target: /usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fks https://localhost:9200/_plugins/_security/health | grep -q '\"status\":\"UP\"'"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+  service-monitor:
+    build:
+      context: ./endpoints/service-monitor
+    image: wazuh-monitoring-service-monitor:1.0.0
+    restart: unless-stopped
+    environment:
+      MONITOR_DATA_DIR: /data
+      MONITOR_INTERVAL_SECONDS: "10"
+      MONITOR_FAILURE_THRESHOLD: "3"
+    volumes:
+      - service_monitor_data:/data
+
+  scenario-init:
+    image: alpine:3.22
+    command:
+      - /bin/sh
+      - -c
+      - touch /data/scenario-events.jsonl /data/ssh-auth.log && chown 10001:10001 /data /data/scenario-events.jsonl /data/ssh-auth.log
+    volumes:
+      - scenario_data:/data
+
+  attacker:
+    build:
+      context: ./attacker
+    image: wazuh-monitoring-scenario:1.0.0
+    profiles: ["scenario"]
+    depends_on:
+      wazuh.manager:
+        condition: service_healthy
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=16m
+    volumes:
+      - type: bind
+        source: ./attacker/scenario.sh
+        target: /scenario/scenario.sh
+        read_only: true
+      - scenario_data:/data
+
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.14.0
+    hostname: wazuh.manager
+    restart: unless-stopped
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+      wazuh.indexer:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      service-monitor:
+        condition: service_started
+      scenario-init:
+        condition: service_completed_successfully
+    ports:
+      - "1514:1514"
+      - "1515:1515"
+    environment:
+      INDEXER_URL: https://wazuh.indexer:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: "${INDEXER_ADMIN_PASSWORD:?Set INDEXER_ADMIN_PASSWORD in .env}"
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /certs/root-ca-manager.pem
+      SSL_CERTIFICATE: /certs/wazuh.manager.pem
+      SSL_KEY: /certs/wazuh.manager-key.pem
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: "${WAZUH_API_PASSWORD:?Set WAZUH_API_PASSWORD in .env}"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    volumes:
+      - wazuh_api_configuration:/var/ossec/api/configuration
+      - wazuh_etc:/var/ossec/etc
+      - type: bind
+        source: ./wazuh/manager/local_rules.xml
+        target: /var/ossec/etc/rules/local_rules.xml
+        read_only: false
+        bind:
+          create_host_path: true
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - wazuh_var_multigroups:/var/ossec/var/multigroups
+      - wazuh_integrations:/var/ossec/integrations
+      - wazuh_active_response:/var/ossec/active-response/bin
+      - wazuh_agentless:/var/ossec/agentless
+      - wazuh_wodles:/var/ossec/wodles
+      - filebeat_etc:/etc/filebeat
+      - filebeat_var:/var/lib/filebeat
+      - type: volume
+        source: service_monitor_data
+        target: /var/ossec/logs/service-monitor
+        read_only: true
+      - type: volume
+        source: scenario_data
+        target: /var/ossec/logs/scenario
+        read_only: true
+      - wazuh_certs:/certs:ro
+      - ./wazuh/manager/ossec.conf:/var/ossec/etc/ossec.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/var/ossec/bin/wazuh-control status 2>&1 | grep -q 'wazuh-analysisd is running'"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.14.0
+    hostname: wazuh.dashboard
+    restart: unless-stopped
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+      wazuh.indexer:
+        condition: service_healthy
+      wazuh.manager:
+        condition: service_healthy
+    environment:
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: "${INDEXER_ADMIN_PASSWORD:?Set INDEXER_ADMIN_PASSWORD in .env}"
+      WAZUH_API_URL: https://wazuh.manager
+      DASHBOARD_USERNAME: kibanaserver
+      DASHBOARD_PASSWORD: "${INDEXER_DASHBOARD_PASSWORD:?Set INDEXER_DASHBOARD_PASSWORD in .env}"
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: "${WAZUH_API_PASSWORD:?Set WAZUH_API_PASSWORD in .env}"
+    volumes:
+      - wazuh_certs:/usr/share/wazuh-dashboard/certs
+      - ./wazuh/dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml
+      - wazuh_dashboard_config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - wazuh_dashboard_custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
+    configs:
+      - source: dashboard_wazuh_api
+        target: /usr/share/wazuh-dashboard/data/wazuh/config/wazuh.yml
+    ports:
+      - "127.0.0.1:5601:5601"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fks https://localhost:5601/app/login >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+  webserver:
+    build:
+      context: ./endpoints/webserver
+    image: wazuh-monitoring-webserver:4.14.0
+    hostname: webserver
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1048576000
+    depends_on:
+      database:
+        condition: service_healthy
+      wazuh.dashboard:
+        condition: service_healthy
+      wazuh.manager:
+        condition: service_healthy
+    environment:
+      DB_HOST: database
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE:-wazuh_monitoring}
+      DB_USER: ${MARIADB_USER:-wazuh_app}
+      DB_PASSWORD: "${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}"
+      APP_SECRET_KEY: "${APP_SECRET_KEY:?Set APP_SECRET_KEY in .env}"
+      DEMO_ADMIN_PASSWORD: "${DEMO_ADMIN_PASSWORD:?Set DEMO_ADMIN_PASSWORD in .env}"
+      DEMO_USER_PASSWORD: "${DEMO_USER_PASSWORD:?Set DEMO_USER_PASSWORD in .env}"
+      WAZUH_MANAGER_SERVER: wazuh.manager
+      WAZUH_REGISTRATION_PORT: "1515"
+      WAZUH_AGENT_NAME: webserver
+      SSH_ADMIN_PASSWORD: "${SSH_ADMIN_PASSWORD:?Set SSH_ADMIN_PASSWORD in .env}"
+      SSH_OPERATOR_PASSWORD: "${SSH_OPERATOR_PASSWORD:?Set SSH_OPERATOR_PASSWORD in .env}"
+      RESOURCE_SERVICE: webserver
+      RESOURCE_METRICS_INTERVAL: "5"
+    volumes:
+      - type: volume
+        source: webserver_nginx_logs
+        target: /var/log/nginx
+        volume:
+          nocopy: true
+      - webserver_app_logs:/var/log/webserver
+      - wazuh_certs:/etc/nginx/certs:ro
+      - webserver_agent_etc:/var/ossec/etc
+      - webserver_agent_logs:/var/ossec/logs
+      - webserver_agent_queue:/var/ossec/queue
+      - webserver_home:/home
+      - ./endpoints/webserver/wazuh-agent.conf:/var/ossec/etc/ossec.conf
+      - ./wazuh/cis_debian12.yml:/var/ossec/ruleset/sca/cis_debian12.yml:ro
+    ports:
+      - "8081:80"
+      - "2222:22"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  database:
+    build:
+      context: ./endpoints/database
+    image: wazuh-monitoring-database:4.14.0
+    hostname: database
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1048576000
+    depends_on:
+      wazuh.manager:
+        condition: service_healthy
+    environment:
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-wazuh_monitoring}
+      MARIADB_USER: ${MARIADB_USER:-wazuh_app}
+      MARIADB_PASSWORD: "${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}"
+      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}"
+      WAZUH_MANAGER_SERVER: wazuh.manager
+      WAZUH_REGISTRATION_PORT: "1515"
+      WAZUH_AGENT_NAME: database
+      RESOURCE_SERVICE: database
+      RESOURCE_METRICS_INTERVAL: "5"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - database_logs:/var/log/mysql
+      - database_agent_etc:/var/ossec/etc
+      - database_agent_logs:/var/ossec/logs
+      - database_agent_queue:/var/ossec/queue
+      - ./endpoints/database/wazuh-agent.conf:/var/ossec/etc/ossec.conf
+      - ./wazuh/cis_ubuntu24-04.yml:/var/ossec/ruleset/sca/cis_ubuntu24-04.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 -u root -p$${MARIADB_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+
+volumes:
+  wazuh_certs:
+  wazuh_indexer_data:
+  wazuh_api_configuration:
+  wazuh_etc:
+  wazuh_logs:
+  wazuh_queue:
+  wazuh_var_multigroups:
+  wazuh_integrations:
+  wazuh_active_response:
+  wazuh_agentless:
+  wazuh_wodles:
+  filebeat_etc:
+  filebeat_var:
+  wazuh_dashboard_config:
+  wazuh_dashboard_custom:
+  webserver_nginx_logs:
+  webserver_app_logs:
+  webserver_home:
+  webserver_agent_etc:
+  webserver_agent_logs:
+  webserver_agent_queue:
+  mariadb_data:
+  database_logs:
+  database_agent_etc:
+  database_agent_logs:
+  database_agent_queue:
+  service_monitor_data:
+  scenario_data:
+
+configs:
+  indexer_internal_users:
+    content: |
+      _meta:
+        type: "internalusers"
+        config_version: 2
+
+      admin:
+        hash: "${INDEXER_ADMIN_PASSWORD_HASH:?Set INDEXER_ADMIN_PASSWORD_HASH in .env}"
+        reserved: true
+        backend_roles:
+          - "admin"
+        description: "Indexer administrator"
+
+      kibanaserver:
+        hash: "${INDEXER_DASHBOARD_PASSWORD_HASH:?Set INDEXER_DASHBOARD_PASSWORD_HASH in .env}"
+        reserved: true
+        description: "Dashboard service account"
+  dashboard_wazuh_api:
+    content: |
+      hosts:
+        - 1513629884013:
+            url: "https://wazuh.manager"
+            port: 55000
+            username: wazuh-wui
+            password: "${WAZUH_API_PASSWORD:?Set WAZUH_API_PASSWORD in .env}"
+            run_as: false

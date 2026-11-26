@@ -1,0 +1,97 @@
+<group name="local,">
+  <rule id="100500" level="3">
+    <match>AUTH_SUCCESS</match>
+    <description>Connexion réussie d'un utilisateur au serveur web</description>
+    <group>webserver,authentication_success,</group>
+  </rule>
+
+  <rule id="100501" level="8">
+    <match>AUTH_FAILURE</match>
+    <description>Échec de connexion d'un utilisateur au serveur web</description>
+    <group>webserver,authentication_failure,</group>
+  </rule>
+
+  <rule id="100502" level="7">
+    <match>ACCOUNT_CREATED</match>
+    <description>Un compte de l'application web a été créé</description>
+    <group>webserver,account_management,</group>
+  </rule>
+
+  <rule id="100503" level="7">
+    <match>ACCOUNT_DELETED</match>
+    <description>Un compte de l'application web a été supprimé</description>
+    <group>webserver,account_management,</group>
+  </rule>
+
+  <rule id="100504" level="7">
+    <match>ERROR</match>
+    <description>Erreur de l'application web enregistrée</description>
+    <group>webserver,error,</group>
+  </rule>
+
+  <rule id="100505" level="7">
+    <match>error</match>
+    <description>Erreur Nginx enregistrée</description>
+    <group>webserver,error,</group>
+  </rule>
+
+  <rule id="100520" level="5">
+    <if_sid>5760</if_sid>
+    <description>Échec d'authentification SSH</description>
+    <group>authentication_failed,authentication_failure,ssh,</group>
+  </rule>
+
+  <rule id="100522" level="12" frequency="5" timeframe="300">
+    <if_matched_sid>100520</if_matched_sid>
+    <same_user />
+    <description>Cinq échecs consécutifs d'authentification SSH pour le même utilisateur</description>
+    <group>authentication_failures,brute_force,ssh,</group>
+  </rule>
+
+  <rule id="100530" level="7" ignore="300">
+    <field name="service">^webserver$</field>
+    <field name="metric">^cpu$</field>
+    <field name="value_pct" type="pcre2">^8[0-9](?:\.[0-9]+)?$</field>
+    <description>Utilisation du CPU du serveur web au seuil d'avertissement (80 % à moins de 90 % de la limite)</description>
+    <group>resource_monitoring,cpu,warning,webserver,</group>
+  </rule>
+
+  <rule id="100531" level="12" ignore="300">
+    <field name="service">^webserver$</field>
+    <field name="metric">^cpu$</field>
+    <field name="value_pct" type="pcre2">^(?:9[0-9]|100)(?:\.[0-9]+)?$</field>
+    <description>Utilisation du CPU du serveur web au seuil critique (90 % ou plus de la limite)</description>
+    <group>resource_monitoring,cpu,critical,webserver,</group>
+  </rule>
+
+  <rule id="100532" level="7" ignore="300">
+    <field name="service">^webserver$</field>
+    <field name="metric">^ram$</field>
+    <field name="value_pct" type="pcre2">^(?:7[5-9]|8[0-9])(?:\.[0-9]+)?$</field>
+    <description>Utilisation de la mémoire vive du serveur web au seuil d'avertissement (75 % à moins de 90 % de la limite)</description>
+    <group>resource_monitoring,ram,warning,webserver,</group>
+  </rule>
+
+  <rule id="100533" level="12" ignore="300">
+    <field name="service">^webserver$</field>
+    <field name="metric">^ram$</field>
+    <field name="value_pct" type="pcre2">^(?:9[0-9]|100)(?:\.[0-9]+)?$</field>
+    <description>Utilisation de la mémoire vive du serveur web au seuil critique (90 % ou plus de la limite)</description>
+    <group>resource_monitoring,ram,critical,webserver,</group>
+  </rule>
+
+  <rule id="100540" level="12">
+    <field name="service">^webserver$</field>
+    <field name="state">^down$</field>
+    <description>CRITIQUE : le serveur web est indisponible</description>
+    <group>service_availability,webserver,service_down,</group>
+  </rule>
+
+  <rule id="100542" level="10">
+    <field name="service">^webserver$</field>
+    <field name="state">^up$</field>
+    <description>Le serveur web est de nouveau opérationnel après $(downtime)</description>
+    <group>service_availability,webserver,service_recovered,</group>
+  </rule>
+
+</group>

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}User dashboard · Wazuh Monitoring Lab{% endblock %}
+{% block content %}
+  <h1>User dashboard</h1>
+  <section class="card">
+    <h2>Create an account</h2>
+    <form action="{{ url_for('create_user') }}" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="grid">
+        <div>
+          <label for="username">Username</label>
+          <input id="username" name="username" minlength="3" maxlength="32" required>
+        </div>
+        <div>
+          <label for="full_name">Full name</label>
+          <input id="full_name" name="full_name" maxlength="120" required>
+        </div>
+        <div>
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" maxlength="254" required>
+        </div>
+        <div>
+          <label for="role">Role</label>
+          <select id="role" name="role">
+            <option value="user">User</option>
+            <option value="admin">Administrator</option>
+          </select>
+        </div>
+        <div>
+          <label for="password">Initial password</label>
+          <input id="password" name="password" type="password" minlength="12" maxlength="128" required>
+        </div>
+      </div>
+      <button type="submit">Create account</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Accounts ({{ users|length }})</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Name</th><th>Username</th><th>Email</th><th>Role</th><th>Created</th><th>Action</th></tr>
+        </thead>
+        <tbody>
+          {% for user in users %}
+            <tr>
+              <td>{{ user.full_name }}</td>
+              <td>{{ user.username }}</td>
+              <td>{{ user.email }}</td>
+              <td>{{ user.role|title }}</td>
+              <td>{{ user.created_at.strftime("%Y-%m-%d") }}</td>
+              <td>
+                {% if user.id == current_user.id %}
+                  <span class="muted">Signed in</span>
+                {% else %}
+                  <form action="{{ url_for('delete_user', user_id=user.id) }}" method="post" onsubmit="return confirm('Delete this account?');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="danger" type="submit">Delete</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="6">No user accounts found.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
