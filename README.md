@@ -8,7 +8,7 @@ Depuis le dossier `wazuh-monitoring` :
 
 Prérequis : Docker Desktop (ou Docker Engine) et Docker Compose v2.23.1 ou ultérieur.
 
-### TL;DR pour l’enseignant (Linux)
+### Pour l’enseignant
 
 Ces trois commandes préparent des secrets aléatoires locaux, démarrent le laboratoire et lancent une démonstration synthétique complète :
 
@@ -22,28 +22,8 @@ Ouvrez ensuite le site sur <http://localhost:8081/>, le Dashboard Wazuh sur <htt
 
 `setup-secrets.sh` crée `.env` avec des valeurs uniques et des hachages bcrypt correspondants; il refuse d’écraser un `.env` déjà présent. Sur Linux, exécutez-le avec Bash, OpenSSL et Docker disponibles. Sur Docker Desktop, allouez au moins 4 Go de mémoire à WSL2; la commande `sysctl` s’applique à un hôte Linux, pas à Windows.
 
-### Installation manuelle (Windows)
 
-Copiez le modèle puis remplacez toutes ses valeurs vides par des secrets uniques :
 
-```powershell
-Copy-Item .env.example .env
-notepad .env
-```
-
-Générez un hash bcrypt pour chacun des deux mots de passe Indexer. Avec PowerShell :
-
-```powershell
-.\generate-indexer-password-hash.ps1
-```
-
-Exécutez le script deux fois; copiez chaque résultat dans `INDEXER_ADMIN_PASSWORD_HASH` puis `INDEXER_DASHBOARD_PASSWORD_HASH` dans `.env`. Chaque hachage doit correspondre respectivement à `INDEXER_ADMIN_PASSWORD` et `INDEXER_DASHBOARD_PASSWORD`. Le script demande le mot de passe sans l’afficher. Sur Linux, utilisez plutôt `bash ./generate-indexer-password-hash.sh`.
-
-Démarrez ensuite les services :
-
-```powershell
-docker compose up --build -d
-```
 
 Au premier démarrage, prévoyez plusieurs minutes pour télécharger les images, générer les certificats TLS, initialiser MariaDB, démarrer Wazuh et enrôler les deux agents.
 
